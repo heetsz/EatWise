@@ -4,16 +4,15 @@ const Log = require('../models/Log');
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 
-// Middleware to protect routes
 const auth = (req, res, next) => {
   const token = req.header('Authorization')?.replace('Bearer ', '');
-  if (!token) return res.status(401).json({ message: 'No token, authorization denied' });
+  if (!token) return res.status(401).json({ message: 'No token' });
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     req.userId = decoded.userId;
     next();
   } catch (err) {
-    res.status(401).json({ message: 'Token is not valid' });
+    res.status(401).json({ message: 'Token invalid' });
   }
 };
 
@@ -26,7 +25,7 @@ router.get('/summary', auth, async (req, res) => {
     const logs = await Log.find({
       userId: req.userId,
       timestamp: { $gte: startOfDay }
-    });
+    }).sort({ timestamp: -1 });
     
     const summary = logs.reduce((acc, log) => {
       acc.calories += log.macros.calories;
@@ -38,7 +37,25 @@ router.get('/summary', auth, async (req, res) => {
     
     const user = await User.findById(req.userId);
     
-    res.json({ summary, targets: user.targets, logs });
+    // Get weekly data for chart
+    const weekAgo = new Date();
+    weekAgo.setDate(weekAgo.getDate() - 7);
+    const weekLogs = await Log.find({ userId: req.userId, timestamp: { $gte: weekAgo } });
+    
+    const weeklyData = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      d.setHours(0, 0, 0, 0);
+      const nextD = new Date(d);
+      nextD.setDate(nextD.getDate() + 1);
+      
+      const dayLogs = weekLogs.filter(l => l.timestamp >= d && l.timestamp < nextD);
+      const dayCals = dayLogs.reduce((s, l) => s + l.macros.calories, 0);
+      weeklyData.push({ day: d.toLocaleDateString('en', { weekday: 'short' }), calories: dayCals });
+    }
+    
+    res.json({ summary, targets: user.targets, logs, weeklyData });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -53,6 +70,26 @@ router.post('/log', auth, async (req, res) => {
     });
     await log.save();
     res.status(201).json(log);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete a log
+router.delete('/log/:id', auth, async (req, res) => {
+  try {
+    await Log.findByIdAndDelete(req.params.id);
+    res.json({ message: 'Log deleted' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get all logs
+router.get('/logs', auth, async (req, res) => {
+  try {
+    const logs = await Log.find({ userId: req.userId }).sort({ timestamp: -1 }).limit(50);
+    res.json(logs);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
